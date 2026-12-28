@@ -3,7 +3,8 @@
 set -e
 apt-get update
 apt-get install -y python3-pygame fonts-dejavu-core \
-    libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
+    libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri \
+    libgl1 libglx-mesa0
 
 install -D -m 755 ma_viewer.py /opt/ma-viewer/ma_viewer.py
 
