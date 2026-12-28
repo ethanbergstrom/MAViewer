@@ -35,6 +35,32 @@ The buttons send `players/cmd/previous`, `players/cmd/play_pause` and `players/c
 
 **Drawing:** the background, cover and text are prepared only when the track changes. The progress bar, speaker name and buttons are drawn over them as needed.
 
+## Threads and screen updates
+
+The viewer splits network work from drawing, so a slow server doesn't stall the screen.
+
+| Thread | When it runs | What it does |
+|---|---|---|
+| Main | Continuously | Reads taps and draws the screen |
+| Polling | Started once, loops for as long as the viewer runs | Asks the server for players, picks one and fetches new cover art |
+| Command | One per accepted tap, then exits | Sends the button's command and wakes the polling thread |
+
+**Polling.** Each pass stores its result in a shared `state` dictionary (`track`, `art` and `error`), then waits `MA_POLL` seconds. The polling thread never draws. Cover art is downloaded only when its address changes. It is a daemon thread, so it ends when the viewer exits.
+
+**Waking early.** The wait is on a `threading.Event` called `wake`. After sending a command, the command thread pauses half a second to let the speaker change state, then sets the event. The polling thread updates right away instead of waiting out the interval.
+
+**Triggering a redraw.** The polling thread doesn't signal the main loop. The main loop checks for input and changes about every 50 ms, and redraws only if one of these differs from the last frame:
+
+- the current second (moves the progress bar and clock)
+- the track details, including play state and speaker
+- the error message
+- the cover art
+- which button is lit
+
+A tapped button lights for about 0.3 seconds, before the server has confirmed anything. The play/pause icon changes only once a poll reports the new state.
+
+There is no lock around `state`. The polling thread replaces whole values rather than editing them in place, though a single frame could pair new art with the previous track's text.
+
 ## Display stack
 
 From the viewer down to the monitor:
