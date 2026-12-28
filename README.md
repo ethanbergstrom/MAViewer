@@ -1,91 +1,113 @@
 # Music Assistant now-playing screen
 
-A touchscreen display for Music Assistant on a Raspberry Pi Zero W. It runs from the bare console on Raspberry Pi OS, with no desktop, display manager or browser.
+A fullscreen touchscreen display for Music Assistant on a Raspberry Pi Zero W. It runs from the Raspberry Pi OS console without a desktop, display manager, or browser.
 
-It shows cover art, title, artist, album, speaker name and (when the track has a length) a progress bar, with previous, play/pause and next buttons. When nothing is playing it shows a clock.
-
-## Files
-
-| File | Purpose |
-|---|---|
-| `ma_viewer.py` | The viewer (Python and pygame) |
-| `install.sh` | Installs packages and creates the config and service |
-| `/etc/ma-viewer.env` | Your settings, created by the installer |
+The viewer shows cover art, title, artist, album, and the active speaker. It shows a progress bar when the server supplies both track duration and elapsed time. The touchscreen buttons control previous track, play/pause, and next track. A clock appears when there is no track to display or when the viewer encounters a server error.
 
 ## Install
 
-1. In Music Assistant, create a long-lived token under Settings → Profile → Security.
-2. Put both files in one folder on the Pi and run `sudo sh install.sh`.
-3. Edit `/etc/ma-viewer.env`, then run `sudo systemctl restart ma-viewer`.
-
-| Setting | Meaning |
+| File | Purpose |
 |---|---|
-| `MA_URL` | Server address, such as `http://musicassistant:8095` |
-| `MA_TOKEN` | The long-lived token |
-| `MA_PLAYER` | Speaker to pin the screen to. Empty follows the music |
-| `MA_POLL` | Seconds between updates (optional, default 3) |
+| `ma_viewer.py` | Python viewer that runs on the Pi |
+| `install.sh` | Installs packages and creates the settings file and systemd service |
+| `/etc/ma-viewer.env` | Server address, token, and optional viewer settings |
 
-## How it works
+1. In Music Assistant, create a long-lived token under **Settings → Profile → Security**.
+2. Save the viewer script as `ma_viewer.py`. Put it and `install.sh` in the same directory on the Pi.
+3. From that directory, run `sudo sh install.sh`.
+4. Edit `/etc/ma-viewer.env` and run `sudo systemctl restart ma-viewer`.
 
-A background thread sends `players/all` to the server's `/api` endpoint over HTTP, with the token in an `Authorization: Bearer` header. The main loop draws the screen and watches for taps, so a slow network doesn't freeze it.
+| Setting | Value |
+|---|---|
+| `MA_URL` | Music Assistant server address, such as `http://musicassistant:8095`. Defaults to `http://homeassistant.local:8095`. |
+| `MA_TOKEN` | Your long-lived Music Assistant token. |
+| `MA_PLAYER` | Optional speaker name or player ID. The match is case-insensitive. Leave empty to follow playback. |
+| `MA_POLL` | Seconds to wait after a poll finishes before polling again. Defaults to 3. A playback command can shorten the wait. |
 
-The buttons send `players/cmd/previous`, `players/cmd/play_pause` and `players/cmd/next`.
+## How the viewer picks a speaker
 
-**Which speaker is shown:** `MA_PLAYER` if set. Otherwise a playing speaker or group leader, preferring the current one. After a tap it stays on that speaker for up to a minute, but moves on if it stops and another has recently started.
+With `MA_PLAYER` set, the viewer looks for that speaker. Otherwise it prefers the current speaker while it is playing independently or leading a group. If that speaker stops, the viewer looks for another active speaker or group leader. If none is active, it falls back to the previous speaker, so a paused track can stay visible.
 
-**Drawing:** the background, cover and text are prepared only when the track changes. The progress bar, speaker name and buttons are drawn over them as needed.
+After a tap, the viewer keeps the controlled speaker selected for up to 60 seconds. It releases the hold early if that speaker stops playing and the viewer first saw another speaker playing within the last 30 seconds.
 
 ## Threads and screen updates
 
-The viewer splits network work from drawing, so a slow server doesn't stall the screen.
-
-| Thread | When it runs | What it does |
+| Thread | Lifetime | Work |
 |---|---|---|
-| Main | Continuously | Reads taps and draws the screen |
-| Polling | Started once, loops for as long as the viewer runs | Asks the server for players, picks one and fetches new cover art |
-| Command | One per accepted tap, then exits | Sends the button's command and wakes the polling thread |
+| Main | Entire session | Reads input, takes a snapshot of display state, and draws the screen. |
+| Polling | One daemon thread for the session | Calls `players/all`, selects a speaker, fetches cover art as needed, and publishes the display state. |
+| Command | One daemon thread per accepted tap | Sends the playback command, waits half a second, and requests an early poll. |
 
-**Polling.** Each pass stores its result in a shared `state` dictionary (`track`, `art` and `error`), then waits `MA_POLL` seconds. The polling thread never draws. Cover art is downloaded only when its address changes. It is a daemon thread, so it ends when the viewer exits.
+The polling and command threads send commands to the server's `/api` endpoint with the token in an `Authorization: Bearer` header. Keeping this work in background threads lets the main thread continue reading taps and drawing during network requests.
 
-**Waking early.** The wait is on a `threading.Event` called `wake`. After sending a command, the command thread pauses half a second to let the speaker change state, then sets the event. The polling thread updates right away instead of waiting out the interval.
+### From tap to updated playback state
 
-**Triggering a redraw.** The polling thread doesn't signal the main loop. The main loop checks for input and changes about every 50 ms, and redraws only if one of these differs from the last frame:
+The command thread sends `players/cmd/previous`, `players/cmd/play_pause`, or `players/cmd/next`. When a tap is accepted, the button lights for about 0.3 seconds. The play/pause icon reflects the state returned by a poll.
 
-- the current second (moves the progress bar and clock)
-- the track details, including play state and speaker
-- the error message
-- the cover art
-- which button is lit
+```mermaid
+sequenceDiagram
+    participant Main as Main thread
+    participant Command as Command thread
+    participant Poll as Polling thread
+    participant Server as Music Assistant
 
-A tapped button lights for about 0.3 seconds, before the server has confirmed anything. The play/pause icon changes only once a poll reports the new state.
+    Main->>Command: Start thread for accepted tap
+    Note over Main: Highlight button
+    Command->>Server: Send playback command
+    Server-->>Command: Return response
+    Note over Command: Wait 0.5 seconds
+    Command->>Poll: Set poll_now event
+    Poll->>Server: Request players/all
+    Server-->>Poll: Return player states
+    Note over Poll: Select speaker, update display_state
+    Note over Main: Read display_state on next loop
+```
 
-There is no lock around `state`. The polling thread replaces whole values rather than editing them in place, though a single frame could pair new art with the previous track's text.
+If the poller is waiting between requests, setting `poll_now` wakes it early. If it is already fetching data, the event lets it skip the wait after that pass. After fetching cover art successfully, the poller remembers its URL and reuses the image until the URL changes. A failed fetch can be retried on the next poll.
 
-## Display stack
+### What triggers a redraw
 
-From the viewer down to the monitor:
+The polling thread updates `display_state` with the track, artwork, and any error. The main thread takes a shallow copy each loop. It redraws when the current second, track data, artwork, error message, or highlighted button changes. Between changes it waits about 50 ms before checking again.
 
-| Layer | Package | Job |
-|---|---|---|
-| Viewer | `python3-pygame` | Draws the picture |
-| SDL2 (`kmsdrm` driver) | installed with pygame | Opens the screen without X11 or Wayland |
-| EGL | `libegl1`, `libegl-mesa0` | Creates the drawing surface |
-| OpenGL / GLES | `libgl1`, `libglx-mesa0`, `libgles2` | Gets frames onto that surface |
-| Buffers | `libgbm1` | Allocates screen buffers |
-| Mesa drivers | `libgl1-mesa-dri` | Drivers for the Pi's graphics chip |
+```mermaid
+flowchart TD
+    Check["Read display state and handle input"] --> Changed{"Frame changed?"}
+    Changed -->|No| Wait["Wait 50 ms"]
+    Wait --> Check
+    Changed -->|Yes| Active{"Track available without an error?"}
+    Active -->|No| Clock["Draw clock and status message"]
+    Active -->|Yes| Cache{"Cover or track text changed?"}
+    Cache -->|Yes| Static["Rebuild background, cover, and text"]
+    Cache -->|No| Controls["Draw cached layer, status, controls, and progress"]
+    Static --> Controls
+    Clock --> Present["Show frame"]
+    Controls --> Present
+    Present --> Check
+```
 
-`/boot/firmware/config.txt` needs `dtoverlay=vc4-kms-v3d`. Fonts come from `fonts-dejavu-core`.
+While a track is playing, the progress bar estimates the current position from the last reported elapsed time and timestamp. A paused track uses the elapsed time from the server.
 
-## Touch stack
+## Console display
 
-HDMI carries only the picture. Touch uses a separate USB data connection (the Zero's **USB** port, not **PWR IN**). The tested panel reports as `WaveShare WS170120`.
+The viewer uses pygame and SDL2's `kmsdrm` video driver to draw directly from the console. The Pi setup uses `dtoverlay=vc4-kms-v3d` in `/boot/firmware/config.txt`.
 
-The path is: USB touch panel → kernel input driver → `/dev/input/event*` → SDL2 → pygame. No desktop input system is involved. The viewer accepts both finger and mouse events, ignores duplicates, and logs each tap.
+| Component | Packages |
+|---|---|
+| Viewer and SDL2 | `python3-pygame` and its SDL2 dependencies |
+| EGL | `libegl1`, `libegl-mesa0` |
+| OpenGL and GLES support | `libgl1`, `libglx-mesa0`, `libgles2` |
+| Graphics buffers and drivers | `libgbm1`, `libgl1-mesa-dri` |
+| Fonts | `fonts-dejavu-core` |
+
+## Touchscreen
+
+Connect HDMI for the picture and a separate USB data cable for touch. On the Pi Zero W, connect the touchscreen to the port labeled **USB**. The tested panel identifies itself as `WaveShare WS170120`.
+
+The kernel exposes the panel as a device under `/dev/input/event*`. SDL2 passes its events to pygame. The viewer accepts both finger and mouse events and logs tap coordinates and the button hit. It accepts button presses more than 250 ms apart to avoid sending two commands when a single touch generates both event types.
 
 ## Security
 
-- The token allows whatever its user is allowed to do. Use a non-admin user and revoke the token if the Pi is lost.
-- Over `http://`, the token crosses the network unencrypted.
-- The config file is readable only by root, but is not encrypted.
-- The service runs as root.
-- Anyone who can touch the screen can control playback.
+- The token carries the permissions of the Music Assistant account that created it. Use a non-admin account and revoke the token if the Pi is lost.
+- With an `http://` server URL, the token travels over the network in plaintext.
+- In this installer setup, the service runs as root and `/etc/ma-viewer.env` is a plaintext file readable only by root.
+- Anyone with physical access to the touchscreen can control playback.
