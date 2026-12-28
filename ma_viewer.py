@@ -20,9 +20,9 @@ PREFERRED_PLAYER = os.environ.get("MA_PLAYER", "").strip().lower()
 POLL_INTERVAL_SECONDS = float(os.environ.get("MA_POLL", "3"))
 
 WHITE = (255, 255, 255)
-SECONDARY_TEXT = (200, 204, 210)
-BUTTON_BACKGROUND = (48, 52, 60)
-PROGRESS_BACKGROUND = (90, 94, 102)
+SECONDARY_TEXT = (204, 204, 204)
+BUTTON_BACKGROUND = (53, 53, 53)
+PROGRESS_BACKGROUND = (94, 94, 94)
 
 display_state = {
     "track": None,
@@ -255,7 +255,7 @@ def format_playback_time(seconds):
 
 def artwork_colors(artwork):
     if not artwork:
-        return (18, 24, 32), (220, 225, 232)
+        return (24, 24, 24), (225, 225, 225)
 
     channels = pygame.transform.average_color(artwork)[:3]
     brightest_channel = max(*channels, 1)
