@@ -1,8 +1,10 @@
-# Music Assistant now-playing screen
+# Music Assistant Viewer
 
 A fullscreen touchscreen display for Music Assistant on a Raspberry Pi Zero W. It runs from the Raspberry Pi OS console without a desktop, display manager, or browser.
 
 The viewer shows cover art, title, artist, album, and the active speaker. It shows a progress bar when the server supplies both track duration and elapsed time. The touchscreen buttons control previous track, play/pause, and next track. A clock appears when there is no track to display or when the viewer encounters a server error.
+
+![Photograph of a Raspberry Pi-based display demoing this project, sitting on top of a simple speaker bar](demo.jpg?raw=true "Music Assistant Viewer Demo")
 
 ## Install
 
